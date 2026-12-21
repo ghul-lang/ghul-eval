@@ -1,0 +1,342 @@
+namespace Eval is
+    use Collections.LIST
+    use Concurrency.Completer
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// How a session starts: the target its evaluations are compiled for,
+    /// the `ghul` it runs, and how long an evaluation can run by default.
+    class Options is
+        /// `llvm`, or `dotnet` where `ghul` runs on .NET.
+        target: string public
+
+        /// The `ghul` to run, or null for `GHUL` from the environment, or
+        /// else `ghul` on the PATH.
+        ghul: string? public
+
+        /// How long an evaluation can run before it's interrupted, in
+        /// milliseconds; 0 for no limit.
+        timeout_milliseconds: int public
+
+        /// llvm, the `ghul` the environment names, and no time limit.
+        init() is
+            init("llvm", null, 0)
+        si
+
+        /// - target: `llvm` or `dotnet`
+        /// - ghul: the `ghul` to run, or null
+        /// - timeout_milliseconds: the default time limit, or 0
+        init(target: string, ghul: string?, timeout_milliseconds: int) is
+            self.target = target
+            self.ghul = ghul
+            self.timeout_milliseconds = timeout_milliseconds
+        si
+    si
+
+    /// A session that evaluates ghūl source while this program runs. Each
+    /// evaluation is compiled and run in a `ghul repl` this session starts,
+    /// and can use what earlier evaluations defined. Close it, or `use` it,
+    /// to end that process.
+    class Session: Ghul.Disposable is
+        _child: Process.Child
+        _options: Options
+        _next_id: int
+        _turn: Future[bool]
+        _is_closed: bool
+        _has_replied: bool
+        _errors: LIST[string]
+
+        /// The first `ghul` that speaks the protocol.
+        FIRST_VERSION: string static => "12.2.0"
+
+        // How long an interrupted evaluation has to stop before the session
+        // ends it by stopping `ghul`.
+        _GRACE_MILLISECONDS: int static => 5000
+
+        // A reply carries what the evaluation wrote, which can be long.
+        _MAX_REPLY: int static => 64 * 1024 * 1024
+
+        init(child: Process.Child, options: Options) is
+            _child = child
+            _options = options
+            _turn = Future.from_result(true)
+            _errors = LIST[string]()
+
+            Concurrency.detach(_drain_errors())
+        si
+
+        /// Starts a session with the default options.
+        start() -> Future[Result[Session, Error]] static => start(Options())
+
+        /// Starts a session.
+        ///
+        /// - options: the target, the `ghul` to run and the default time limit
+        start(options: Options) -> Future[Result[Session, Error]] static is
+            let ghul = options.ghul ?? Ghul.environment()["GHUL"] ?? "ghul"
+
+            let version = await Process.run(Process.Command(ghul, ["version"]).without_input())
+
+            if let failed: Result.ERROR[Process.Output, IO.Error] = version then
+                return Result.ERROR[Session, Error](Error.NOT_INSTALLED("can't run {ghul}: {failed.error}"))
+            fi
+
+            if let complaint = too_old(version!.output) then
+                return Result.ERROR[Session, Error](Error.NOT_INSTALLED(complaint))
+            fi
+
+            let started = await Process.start(Process.Command(ghul, ["repl", "--target", options.target, "--protocol"]))
+
+            if let failed: Result.ERROR[Process.Child, IO.Error] = started then
+                return Result.ERROR[Session, Error](Error.NOT_INSTALLED("can't start {ghul} repl: {failed.error}"))
+            fi
+
+            return Result.OK[Session, Error](Session(started!, options))
+        si
+
+        /// Why the `ghul` that printed `version` can't run a session, or
+        /// null if it can.
+        ///
+        /// - version: what `ghul version` printed
+        too_old(version: string) -> string? static is
+            let first = version.split(['\n'])[0].trim()
+
+            if !first.starts_with("ghul ") then
+                return "ghul version printed {first}, not its version"
+            fi
+
+            let shown = first.substring(5).trim()
+            let parts = shown.split(['.', '-'])
+            let major: int mut = 0
+            let minor: int mut = 0
+
+            if parts.count < 2 \/ !int.try_parse(parts[0], major ref) \/ !int.try_parse(parts[1], minor ref) then
+                return "ghul version printed {first}, not its version"
+            fi
+
+            if major < 12 \/ (major == 12 /\ minor < 2) then
+                return "ghul {shown} is too old: it needs {FIRST_VERSION} or later; run ghul update"
+            fi
+
+            return null
+        si
+
+        /// Compiles and runs `source` as the next evaluation, within the
+        /// session's default time limit.
+        ///
+        /// - source: ghūl source, such as an expression, a definition or statements
+        evaluate(source: string) -> Future[Result[Value, Error]] =>
+            evaluate(source, _options.timeout_milliseconds)
+
+        /// Compiles and runs `source` as the next evaluation. Evaluations run
+        /// one at a time, in the order they were asked for.
+        ///
+        /// - source: ghūl source, such as an expression, a definition or statements
+        /// - timeout_milliseconds: how long it can run before it's interrupted; 0 for no limit
+        evaluate(source: string, timeout_milliseconds: int) -> Future[Result[Value, Error]] is
+            let previous = _turn
+            let turn = Completer[bool]()
+
+            _turn = turn.task
+
+            await previous
+
+            let result = await _evaluate(source, timeout_milliseconds)
+
+            turn.set_result(true)
+
+            return result
+        si
+
+        /// Defines `name` as `value` for later evaluations.
+        ///
+        /// - name: the local variable's name
+        /// - value: its value
+        define(name: string, value: int) -> Future[Result[Value, Error]] => evaluate("let {name} = {LITERAL.of(value)}")
+
+        /// Defines `name` as `value` for later evaluations.
+        ///
+        /// - name: the local variable's name
+        /// - value: its value
+        define(name: string, value: long) -> Future[Result[Value, Error]] => evaluate("let {name} = {LITERAL.of(value)}")
+
+        /// Defines `name` as `value` for later evaluations.
+        ///
+        /// - name: the local variable's name
+        /// - value: its value
+        define(name: string, value: double) -> Future[Result[Value, Error]] => evaluate("let {name} = {LITERAL.of(value)}")
+
+        /// Defines `name` as `value` for later evaluations.
+        ///
+        /// - name: the local variable's name
+        /// - value: its value
+        define(name: string, value: bool) -> Future[Result[Value, Error]] => evaluate("let {name} = {LITERAL.of(value)}")
+
+        /// Defines `name` as `value` for later evaluations.
+        ///
+        /// - name: the local variable's name
+        /// - value: its value
+        define(name: string, value: char) -> Future[Result[Value, Error]] => evaluate("let {name} = {LITERAL.of(value)}")
+
+        /// Defines `name` as `value` for later evaluations.
+        ///
+        /// - name: the local variable's name
+        /// - value: its value
+        define(name: string, value: string) -> Future[Result[Value, Error]] => evaluate("let {name} = {LITERAL.of(value)}")
+
+        /// Stops the evaluation that is running, which then returns
+        /// `INTERRUPTED`. It does nothing if no evaluation is running.
+        interrupt() -> Future[Result[unit, Error]] is
+            if _is_closed then
+                return Result.ERROR[unit, Error](Error.CLOSED)
+            fi
+
+            if let failed: Result.ERROR[unit, IO.Error] = await _child.input.send_line("{{\"id\":0,\"op\":\"interrupt\"}}") then
+                return Result.ERROR[unit, Error](Error.IO_FAILED(failed.error))
+            fi
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        /// Ends the session and the `ghul` it started. Later evaluations
+        /// return `CLOSED`.
+        close() -> Future is
+            if _is_closed then
+                return
+            fi
+
+            _is_closed = true
+
+            let _ = await _child.input.send_line("{{\"id\":0,\"op\":\"close\"}}")
+            let _ = await _child.input.close_sending()
+
+            if !(await _child.wait(_GRACE_MILLISECONDS))? then
+                _child.kill_tree()
+            fi
+        si
+
+        /// Ends the `ghul` the session started at once, if it's still
+        /// running.
+        dispose() is
+            if !_is_closed then
+                _is_closed = true
+                _child.kill_tree()
+            fi
+
+            _child.dispose()
+        si
+
+        _evaluate(source: string, timeout_milliseconds: int) -> Future[Result[Value, Error]] is
+            if _is_closed then
+                return Result.ERROR[Value, Error](Error.CLOSED)
+            fi
+
+            _next_id = _next_id + 1
+
+            let id = _next_id
+            let request = "{{\"id\":{id},\"op\":\"evaluate\",\"source\":{Json.write(Json.of(source))}}}"
+
+            if let failed: Result.ERROR[unit, IO.Error] = await _child.input.send_line(request) then
+                return _ended()
+            fi
+
+            let reply = _read_reply(id)
+
+            if timeout_milliseconds <= 0 then
+                return await reply
+            fi
+
+            if let answer = await _within(reply, timeout_milliseconds) then
+                return answer
+            fi
+
+            let _ = await interrupt()
+
+            if let answer = await _within(reply, _GRACE_MILLISECONDS) then
+                if let failed: Result.ERROR[Value, Error] = answer /\ isa Error.INTERRUPTED(failed.error) then
+                    return Result.ERROR[Value, Error](Error.TIMED_OUT)
+                fi
+
+                return answer
+            fi
+
+            dispose()
+
+            return Result.ERROR[Value, Error](Error.TIMED_OUT)
+        si
+
+        // The reply to request `id`, skipping replies to other requests.
+        _read_reply(id: int) -> Future[Result[Value, Error]] is
+            do
+                let received = await _child.output.receive_line(_MAX_REPLY)
+
+                if let failed: Result.ERROR[string?, IO.Error] = received then
+                    if _is_closed then
+                        return Result.ERROR[Value, Error](Error.CLOSED)
+                    fi
+
+                    return Result.ERROR[Value, Error](Error.IO_FAILED(failed.error))
+                fi
+
+                let line = received!
+
+                if !line? then
+                    return _ended()
+                fi
+
+                _has_replied = true
+
+                if let outcome = REPLY.read(line, id) then
+                    return outcome
+                fi
+            od
+        si
+
+        // The reply, or null if it doesn't come within `milliseconds`.
+        _within(reply: Future[Result[Value, Error]], milliseconds: int) -> Future[Result[Value, Error]?] is
+            let first = Completer[Result[Value, Error]?]()
+
+            Concurrency.detach(_when_replied(reply, first))
+            Concurrency.detach(_when_waited(first, milliseconds))
+
+            return await first.task
+        si
+
+        _when_replied(reply: Future[Result[Value, Error]], first: Completer[Result[Value, Error]?]) -> Future is
+            first.try_set_result(await reply)
+        si
+
+        _when_waited(first: Completer[Result[Value, Error]?], milliseconds: int) -> Future is
+            await Concurrency.sleep(milliseconds)
+            first.try_set_result(null)
+        si
+
+        // `ghul` stopped. If it never replied, it couldn't run a session,
+        // and what it wrote says why.
+        _ended() -> Result[Value, Error] is
+            let had_ended = _is_closed
+
+            _is_closed = true
+
+            if had_ended \/ _has_replied then
+                return Result.ERROR[Value, Error](Error.CLOSED)
+            fi
+
+            let said = _errors |> Ghul.Pipes.join("\n")
+
+            return Result.ERROR[Value, Error](Error.NOT_INSTALLED(if said.length > 0 then said else "ghul repl stopped without replying" fi))
+        si
+
+        // Keeps the last lines `ghul` writes to standard error, which say why
+        // it stopped if it can't run a session, and keeps the pipe from
+        // filling.
+        _drain_errors() -> Future is
+            while let line = await _child.error.receive_line(_MAX_REPLY) ?? null do
+                _errors.add(line)
+
+                if _errors.count > 20 then
+                    _errors.remove_at(0)
+                fi
+            od
+        si
+    si
+si

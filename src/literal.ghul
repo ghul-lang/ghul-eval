@@ -1,0 +1,85 @@
+namespace Eval is
+    use Text.StringBuilder
+
+    // Values written as ghūl source, for `Session.define`.
+    class LITERAL is
+        init() is si
+
+        of(value: int) -> string static => "{value}"
+
+        of(value: long) -> string static => "{value}L"
+
+        of(value: bool) -> string static => if value then "true" else "false" fi
+
+        // A double with a decimal point and no exponent is written as it is.
+        // Any other is parsed from its text in the evaluated source, which
+        // keeps every digit; infinities and NaN are written as divisions.
+        of(value: double) -> string static is
+            if value != value then
+                return "(0.0 / 0.0)"
+            elif value > double.max_value then
+                return "(1.0 / 0.0)"
+            elif value < -double.max_value then
+                return "(-1.0 / 0.0)"
+            fi
+
+            let text = "{value}"
+
+            if text.contains('.') /\ !text.contains('E') /\ !text.contains('e') then
+                return text
+            elif !text.contains('E') /\ !text.contains('e') then
+                return "{text}.0"
+            fi
+
+            return "double.parse({of(text)})"
+        si
+
+        of(value: char) -> string static is
+            let builder = StringBuilder()
+
+            builder.append('\'')
+            _escape(builder, value, true)
+            builder.append('\'')
+
+            return builder.to_string()
+        si
+
+        of(value: string) -> string static is
+            let builder = StringBuilder()
+
+            builder.append('"')
+
+            for c in value do
+                _escape(builder, c, false)
+            od
+
+            builder.append('"')
+
+            return builder.to_string()
+        si
+
+        _escape(builder: StringBuilder, c: char, is_char: bool) static is
+            if c == '\\' then
+                builder.append("\\\\")
+            elif c == '"' /\ !is_char then
+                builder.append("\\\"")
+            elif c == '\'' /\ is_char then
+                builder.append("\\'")
+            elif c == '{' /\ !is_char then
+                builder.append("{{{{")
+            elif c == '}' /\ !is_char then
+                builder.append("}}}}")
+            elif c == '\n' then
+                builder.append("\\n")
+            elif c == '\r' then
+                builder.append("\\r")
+            elif c == '\t' then
+                builder.append("\\t")
+            elif int(c) < 32 \/ int(c) == 127 then
+                builder.append("\\u{int(c):X4}")
+            else
+                builder.append(c)
+            fi
+        si
+    si
+si

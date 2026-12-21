@@ -1,0 +1,130 @@
+use default
+use Concurrency.Future
+use Eval
+use Ghul.Result
+
+// These start `ghul repl --protocol`: `GHUL` names the `ghul` to run, or it
+// is found on the PATH. `EVAL_TARGET` names the target its evaluations are
+// compiled for, llvm unless it says dotnet.
+target() -> string => Ghul.environment()["EVAL_TARGET"] ?? "llvm"
+
+started() -> Future[Session] is
+    let session = await Session.start(Options(target(), null, 120_000))
+
+    if let failed: Result.ERROR[Session, Error] = session then
+        throw Ghul.Exception("couldn't start a session: {failed.error}")
+    fi
+
+    return session!
+si
+
+error_of(outcome: Result[Value, Error]) -> Error? =>
+    if let failed: Result.ERROR[Value, Error] = outcome then failed.error else null fi
+
+@test()
+evaluations_give_values_and_keep_definitions() is
+    Concurrency.run(() -> Future is
+        let session = use await started()
+
+        let answer = (await session.evaluate("6 * 7"))!
+
+        assert answer.type =~ "int" else $(answer)
+        assert answer.as_int() =~ 42
+
+        let defined = (await session.evaluate("square(n: int) -> int => n * n"))!
+
+        assert !defined.has_value
+
+        let printed = (await session.evaluate("write_line(\"hi\")\nsquare(9)"))!
+
+        assert printed.as_int() =~ 81
+        assert printed.output =~ "hi\n" else printed.output
+
+        let list = (await session.evaluate("[1, 2, 3]"))!
+
+        assert list.text =~ "[1, 2, 3]" else $(list)
+    si)
+si
+
+@test()
+a_failure_is_an_error_and_the_session_goes_on() is
+    Concurrency.run(() -> Future is
+        let session = use await started()
+
+        if let compile: Error.COMPILE = error_of(await session.evaluate("let n: int = \"x\"")) then
+            assert compile.diagnostics.count == 1
+            assert compile.diagnostics[0].code =~ "cannot-convert-type"
+            assert compile.diagnostics[0].line == 1 /\ compile.diagnostics[0].column == 5
+        else
+            assert false else "expected COMPILE"
+        fi
+
+        if let threw: Error.THREW = error_of(await session.evaluate("throw Ghul.ArgumentException(\"bad\")")) then
+            assert threw.exception =~ "ArgumentException"
+            assert threw.message =~ "bad"
+        else
+            assert false else "expected THREW"
+        fi
+
+        assert (await session.evaluate("1 + 1"))!.as_int() =~ 2
+    si)
+si
+
+@test()
+define_writes_values_the_evaluations_can_use() is
+    Concurrency.run(() -> Future is
+        let session = use await started()
+
+        (await session.define("n", 5))!
+        (await session.define("big", 5_000_000_000L))!
+        (await session.define("ratio", 2.5))!
+        (await session.define("flag", true))!
+        (await session.define("letter", '{'))!
+        (await session.define("text", "a \"quoted\" {{brace}}\nline"))!
+
+        assert (await session.evaluate("n * 2"))!.as_int() =~ 10
+        assert (await session.evaluate("big + 1L"))!.as_long() =~ 5_000_000_001L
+        assert (await session.evaluate("ratio * 2.0"))!.as_double() =~ 5.0
+        assert (await session.evaluate("!flag"))!.as_bool() =~ false
+        assert (await session.evaluate("letter"))!.text =~ "{{"
+        assert (await session.evaluate("text.replace(\"\\n\", \"|\")"))!.as_string() =~ "a \"quoted\" {{brace}}|line"
+    si)
+si
+
+@test()
+a_timed_out_evaluation_is_interrupted_and_the_session_goes_on() is
+    Concurrency.run(() -> Future is
+        let session = use await started()
+
+        (await session.define("count", 0))!
+
+        let outcome = await session.evaluate("let i mut = 0\nwhile true do i = i + 1 od", 3000)
+
+        assert isa Error.TIMED_OUT(error_of(outcome)) else $(outcome)
+        assert (await session.evaluate("count + 1"))!.as_int() =~ 1
+    si)
+si
+
+@test()
+a_closed_session_refuses_evaluations() is
+    Concurrency.run(() -> Future is
+        let session = use await started()
+
+        await session.close()
+
+        assert isa Error.CLOSED(error_of(await session.evaluate("1")))
+    si)
+si
+
+@test()
+a_missing_ghul_is_not_installed() is
+    Concurrency.run(() -> Future is
+        let session = await Session.start(Options(target(), "/no/such/ghul", 0))
+
+        if let failed: Result.ERROR[Session, Error] = session then
+            assert isa Error.NOT_INSTALLED(failed.error) else $(failed.error)
+        else
+            assert false else "a session started without ghul"
+        fi
+    si)
+si

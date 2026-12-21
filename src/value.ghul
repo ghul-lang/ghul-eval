@@ -1,0 +1,66 @@
+namespace Eval is
+    /// What evaluated source ended on, and what it wrote while it ran.
+    class Value(
+        type: string? public,
+        text: string? public,
+        output: string public,
+        error_output: string public
+    ) is
+        /// Whether the source ended on a value. Source that ends on a
+        /// definition or a statement doesn't.
+        has_value: bool => text?
+
+        /// The value as an int, if its type is int; null otherwise.
+        as_int() -> int? is
+            let n: int mut = 0
+
+            if type =~ "int" /\ int.try_parse(text ?? "", n ref) then
+                return n
+            fi
+
+            return null
+        si
+
+        /// The value as a long, if its type is int or long; null otherwise.
+        as_long() -> long? is
+            let n: long mut = 0L
+
+            if (type =~ "int" \/ type =~ "long") /\ long.try_parse(text ?? "", n ref) then
+                return n
+            fi
+
+            return null
+        si
+
+        /// The value as a double, if its type is a number that widens to
+        /// double; null otherwise.
+        as_double() -> double? is
+            let n: double mut = 0.0
+
+            if (type =~ "double" \/ type =~ "single" \/ type =~ "int" \/ type =~ "long") /\ double.try_parse(text ?? "", n ref) then
+                return n
+            fi
+
+            return null
+        si
+
+        /// The value as a bool, if its type is bool; null otherwise.
+        as_bool() -> bool? =>
+            if type =~ "bool" then
+                if text =~ "true" then true elif text =~ "false" then false else null fi
+            else
+                null
+            fi
+
+        /// The value as a string, if its type is string; null otherwise.
+        as_string() -> string? =>
+            if type =~ "string" then text else null fi
+
+        to_string() -> string =>
+            if let t = text then
+                if let named = type then "{named}: {t}" else t fi
+            else
+                ""
+            fi
+    si
+si

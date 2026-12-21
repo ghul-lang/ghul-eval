@@ -1,0 +1,61 @@
+use default
+use Eval
+use Ghul.Result
+
+// Evaluates ghūl source in a session, which compiles each piece and runs it
+// beside the pieces before it. EVAL_TARGET picks what the session compiles
+// for: llvm, or dotnet.
+let target = Ghul.environment()["EVAL_TARGET"] ?? "llvm"
+let session = use (await Session.start(Options(target, null, 60_000)))!
+
+show(source: string) -> Concurrency.Future is
+    write_line("> {source}")
+
+    let outcome = await session.evaluate(source)
+
+    if let value = outcome ?? null then
+        if value.output.length > 0 then
+            IO.Std.write(value.output)
+        fi
+
+        if value.has_value then
+            write_line("{value}")
+        fi
+    elif let failed: Result.ERROR[Value, Error] = outcome then
+        case failed.error
+        when compile: Error.COMPILE then
+            for d in compile.diagnostics do
+                write_line("{d}")
+            od
+        when threw: Error.THREW then
+            write_line("threw {threw.exception}: {threw.message}")
+        else
+            write_line("{failed.error}")
+        esac
+    fi
+si
+
+await show("6 * 7")
+await show("let greeting = \"hello\"")
+await show("square(n: int) -> int => n * n")
+await show("square(greeting.length)")
+await show("for i in 1::3 do write_line(\"printed {{i}}\") od")
+await show("square(\"four\")")
+await show("throw Ghul.Exception(\"stopped\")")
+await show("[square(2), square(3)]")
+
+(await session.define("x", 3))!
+
+let first = (await session.evaluate("2 ** x"))!.as_int()
+
+write_line("2 ** x with x = 3 is {first}")
+
+let timed = await session.evaluate("while true do od", 2000)
+
+if let failed: Result.ERROR[Value, Error] = timed then
+    write_line("an endless loop: {failed.error}")
+fi
+
+write_line("{(await session.evaluate("square(x)"))!}")
+
+await session.close()

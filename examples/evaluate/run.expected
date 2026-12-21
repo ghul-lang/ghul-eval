@@ -1,0 +1,19 @@
+> 6 * 7
+int: 42
+> let greeting = "hello"
+> square(n: int) -> int => n * n
+> square(greeting.length)
+int: 25
+> for i in 1::3 do write_line("printed {i}") od
+printed 1
+printed 2
+printed 3
+> square("four")
+1,8: error: no static overload found for 'square(string)', tried 'square(n: int) -> int'
+> throw Ghul.Exception("stopped")
+threw Exception: stopped
+> [square(2), square(3)]
+ARRAY[int]: [4, 9]
+2 ** x with x = 3 is 8
+an endless loop: Error.TIMED_OUT
+int: 9

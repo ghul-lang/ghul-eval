@@ -1,0 +1,19 @@
+{
+    "name": "ghul-eval-tests",
+    "kind": "program",
+    "targets": ["llvm", "dotnet"],
+    "sources": ["program.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "version": ">=63.17.0" },
+        "ghul-eval": { "path": ".." }
+    },
+    "test": {
+        "sources": ["*_tests.ghul"],
+        "dependencies": {
+            "ghul-testing": {
+                "git": "https://github.com/ghul-lang/ghul-testing",
+                "version": ">=0.7.0"
+            }
+        }
+    }
+}
