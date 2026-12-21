@@ -1,0 +1,96 @@
+namespace Eval is
+    use Collections.LIST
+    use Ghul.Result
+
+    // A reply from `ghul repl --protocol`, read into what `evaluate` returns.
+    class REPLY is
+        init() is si
+
+        // The outcome a reply gives, or null for a reply to another request
+        // or a line that isn't a reply.
+        read(line: string, id: int) -> Result[Value, Error]? static is
+            let reply = _parse(line)
+
+            if !reply? then
+                return null
+            fi
+
+            if let replied = Json.get(reply, "id"), number = Json.as_number(replied) /\ number == double(id) then
+                return outcome(reply)
+            fi
+
+            return null
+        si
+
+        _parse(line: string) -> Json.Value? static is
+            try
+                return Json.parse(line)
+            catch e: Json.ParseException
+                return null
+            yrt
+        si
+
+        outcome(reply: Json.Value) -> Result[Value, Error] static is
+            let status = _string(reply, "status") ?? ""
+            let message = _string(reply, "message") ?? ""
+
+            case status
+            when "ok" then
+                return Result.OK[Value, Error](
+                    Value(
+                        _string(reply, "type"),
+                        _string(reply, "text"),
+                        _string(reply, "output") ?? "",
+                        _string(reply, "error_output") ?? ""))
+            when "failed" then
+                let diagnostics = _diagnostics(reply)
+
+                if diagnostics.count == 0 /\ message.length > 0 then
+                    diagnostics.add(Diagnostic("error", null, message, null, 1, 1, 1, 1))
+                fi
+
+                return Result.ERROR[Value, Error](Error.COMPILE(diagnostics))
+            when "threw" then
+                return Result.ERROR[Value, Error](Error.THREW(_string(reply, "exception") ?? "Exception", message))
+            when "interrupted" then
+                return Result.ERROR[Value, Error](Error.INTERRUPTED)
+            when "lost" then
+                let status = if let n = _number(reply, "exit_status") then int(n) else null fi
+
+                return Result.ERROR[Value, Error](Error.LOST(message, status))
+            else
+                return Result.ERROR[Value, Error](Error.IO_FAILED(IO.Error.OTHER("ghul replied {status}: {message}")))
+            esac
+        si
+
+        _diagnostics(reply: Json.Value) -> LIST[Diagnostic] static is
+            let result = LIST[Diagnostic]()
+
+            if let listed = Json.get(reply, "diagnostics"), items = Json.as_array(listed) then
+                for item in items do
+                    result.add(
+                        Diagnostic(
+                            _string(item, "severity") ?? "error",
+                            _string(item, "code"),
+                            _string(item, "message") ?? "",
+                            _string(item, "path"),
+                            _int(item, "line"),
+                            _int(item, "column"),
+                            _int(item, "end_line"),
+                            _int(item, "end_column")))
+                od
+            fi
+
+            return result
+        si
+
+        _string(value: Json.Value, name: string) -> string? static =>
+            if let member = Json.get(value, name) then Json.as_string(member) else null fi
+
+        _number(value: Json.Value, name: string) -> double? static =>
+            if let member = Json.get(value, name) then Json.as_number(member) else null fi
+
+        _int(value: Json.Value, name: string) -> int static =>
+            if let n = _number(value, name) then int(n) else 0 fi
+    si
+si

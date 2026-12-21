@@ -1,0 +1,10 @@
+{
+    "name": "evaluate",
+    "kind": "program",
+    "targets": ["llvm", "dotnet"],
+    "sources": ["*.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "version": ">=63.17.0" },
+        "ghul-eval": { "path": "../.." }
+    }
+}

@@ -1,0 +1,78 @@
+use default
+use Eval
+use Ghul.Result
+
+replied(line: string, id: int) -> Result[Value, Error] =>
+    if let outcome = REPLY.read(line, id) then outcome else throw Ghul.Exception("no reply to {id} in {line}") fi
+
+@test()
+a_value_reply_gives_its_type_text_and_output() is
+    let outcome = replied("{{\"id\":3,\"cell\":3,\"status\":\"ok\",\"type\":\"int\",\"text\":\"42\",\"output\":\"hi\\n\",\"error_output\":\"\",\"diagnostics\":[]}}", 3)
+
+    let value = outcome!
+
+    assert value.type =~ "int"
+    assert value.text =~ "42"
+    assert value.as_int() =~ 42
+    assert value.output =~ "hi\n"
+    assert value.has_value
+si
+
+@test()
+a_reply_to_another_request_is_skipped() is
+    assert !REPLY.read("{{\"id\":0,\"status\":\"ok\",\"was_running\":true}}", 3)?
+    assert !REPLY.read("{{\"id\":\"x\",\"status\":\"ok\"}}", 3)?
+    assert !REPLY.read("not json", 3)?
+si
+
+@test()
+a_failed_reply_gives_its_diagnostics() is
+    let outcome = replied(
+        "{{\"id\":1,\"status\":\"failed\",\"diagnostics\":[{{\"severity\":\"error\",\"code\":\"cannot-convert-type\",\"message\":\"no\",\"line\":1,\"column\":5,\"end_line\":1,\"end_column\":17,\"related\":[]}}]}}", 1)
+
+    if let failed: Result.ERROR[Value, Error] = outcome, compile: Error.COMPILE = failed.error then
+        assert compile.diagnostics.count == 1
+        assert compile.diagnostics[0].code =~ "cannot-convert-type"
+        assert compile.diagnostics[0].column == 5
+        assert compile.diagnostics[0].end_column == 17
+        assert $(compile.diagnostics[0]) =~ "1,5: error: no"
+    else
+        assert false else "expected COMPILE, got {outcome}"
+    fi
+si
+
+@test()
+threw_and_lost_replies_give_what_happened() is
+    if let failed: Result.ERROR[Value, Error] = replied("{{\"id\":2,\"status\":\"threw\",\"exception\":\"ArgumentException\",\"message\":\"bad\"}}", 2),
+        threw: Error.THREW = failed.error
+    then
+        assert threw.exception =~ "ArgumentException" /\ threw.message =~ "bad"
+    else
+        assert false else "expected THREW"
+    fi
+
+    if let failed: Result.ERROR[Value, Error] = replied("{{\"id\":2,\"status\":\"lost\",\"exit_status\":3,\"message\":\"gone\"}}", 2),
+        lost: Error.LOST = failed.error
+    then
+        assert lost.exit_status =~ 3 /\ lost.message =~ "gone"
+    else
+        assert false else "expected LOST"
+    fi
+si
+
+@test()
+values_convert_only_from_their_own_type() is
+    let n = Value("int", "-12", "", "")
+    let d = Value("double", "2.5", "", "")
+    let s = Value("string", "hello", "", "")
+    let b = Value("bool", "true", "", "")
+    let none = Value(null, null, "printed\n", "")
+
+    assert n.as_int() =~ -12 /\ n.as_long() =~ -12L /\ n.as_double() =~ -12.0
+    assert !n.as_string()? /\ !n.as_bool()?
+    assert d.as_double() =~ 2.5 /\ !d.as_int()?
+    assert s.as_string() =~ "hello" /\ !s.as_int()?
+    assert b.as_bool() =~ true
+    assert !none.has_value /\ !none.as_int()?
+    assert $(n) =~ "int: -12"
+si

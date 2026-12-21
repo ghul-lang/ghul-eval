@@ -1,0 +1,9 @@
+{
+    "name": "ghul-eval",
+    "kind": "library",
+    "targets": ["llvm", "dotnet"],
+    "sources": ["src/**/*.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "version": ">=63.17.0" }
+    }
+}

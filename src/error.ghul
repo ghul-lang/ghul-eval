@@ -1,0 +1,57 @@
+namespace Eval is
+    use Collections.LIST
+
+    /// Why an evaluation, or starting a session, failed.
+    union Error: Ghul.Error is
+        /// `ghul` couldn't be found, or can't run a session here. `reason`
+        /// says which, with what `ghul` wrote if it started.
+        NOT_INSTALLED(reason: string)
+
+        /// The source didn't compile, so it didn't run and didn't define
+        /// anything.
+        COMPILE(diagnostics: LIST[Diagnostic])
+
+        /// The source compiled and threw. `exception` is the name of the
+        /// exception's type.
+        THREW(exception: string, message: string)
+
+        /// The source ended the process that runs the evaluations, by
+        /// crashing or by calling `exit`. The session goes back to an earlier
+        /// state, which `message` names, and carries on. `exit_status` is the
+        /// status the source gave `exit`, or null if it crashed.
+        LOST(message: string, exit_status: int?)
+
+        /// The source was still running when its time ran out. If it stopped
+        /// when interrupted, the session carries on with what it defined;
+        /// otherwise the session ends, and later calls return `CLOSED`.
+        TIMED_OUT
+
+        /// `interrupt` stopped the source before it finished. What it
+        /// defined is kept.
+        INTERRUPTED
+
+        /// The session has ended, because `close` was called or `ghul`
+        /// stopped.
+        CLOSED
+
+        /// Reading from or writing to `ghul` failed.
+        IO_FAILED(error: IO.Error)
+    si
+
+    /// What the compiler reported about evaluated source. Lines and columns
+    /// count from 1, within the source; `path` is set only for a position in
+    /// another file.
+    class Diagnostic(
+        severity: string public,
+        code: string? public,
+        message: string public,
+        path: string? public,
+        line: int public,
+        column: int public,
+        end_line: int public,
+        end_column: int public
+    ) is
+        to_string() -> string =>
+            "{if path? then "{path}: " else "" fi}{line},{column}: {severity}: {message}"
+    si
+si

@@ -1,0 +1,36 @@
+use default
+use Eval
+
+@test()
+numbers_and_flags_are_written_as_ghul_literals() is
+    assert LITERAL.of(42) =~ "42"
+    assert LITERAL.of(-7) =~ "-7"
+    assert LITERAL.of(5_000_000_000L) =~ "5000000000L"
+    assert LITERAL.of(true) =~ "true"
+    assert LITERAL.of(2.5) =~ "2.5"
+    assert LITERAL.of(3.0) =~ "3.0" else LITERAL.of(3.0)
+    assert LITERAL.of(1.0e30).starts_with("double.parse(\"") else LITERAL.of(1.0e30)
+    assert LITERAL.of(0.0 / 0.0) =~ "(0.0 / 0.0)"
+    assert LITERAL.of(1.0 / 0.0) =~ "(1.0 / 0.0)"
+si
+
+@test()
+strings_and_chars_are_escaped() is
+    assert LITERAL.of("plain") =~ "\"plain\""
+    assert LITERAL.of("a \"quote\" and \\ and {{braces}}") =~ "\"a \\\"quote\\\" and \\\\ and {{{{braces}}}}\""
+    assert LITERAL.of("line\nnext\ttab") =~ "\"line\\nnext\\ttab\""
+    assert LITERAL.of("bell\u0007") =~ "\"bell\\u0007\""
+    assert LITERAL.of('x') =~ "'x'"
+    assert LITERAL.of('\'') =~ "'\\''"
+    assert LITERAL.of('{') =~ "'{{'"
+si
+
+@test()
+a_ghul_older_than_the_protocol_is_refused() is
+    assert !Session.too_old("ghul 12.2.0\nghul.compiler 97.3.0\n")?
+    assert !Session.too_old("ghul 13.0.1")?
+    assert !Session.too_old("ghul 12.10.0-beta.3")?
+    assert Session.too_old("ghul 12.1.0")!.contains("12.1.0 is too old")
+    assert Session.too_old("ghul 11.7.3")!.contains("run ghul update")
+    assert Session.too_old("something else")!.contains("not its version")
+si
